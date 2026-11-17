@@ -45,13 +45,21 @@ Item {
   }
   readonly property bool authenticating: authenticatingPassword || fingerprintAuthenticating
 
+  // Placeholder/dangling outputs — Hyprland's "FALLBACK" screen or a
+  // QScreen(name="") — appear during DPMS transitions, suspend/resume and
+  // monitor hotplug, and can race the lock-engage decision mid-churn
+  // (upstream fix: omacom/omarchy b6549453 filters them for the same
+  // reason). Treat only named, sized, non-FALLBACK screens as real.
+  function isRealScreen(screen) {
+    return !!(screen && screen.name && screen.name !== "FALLBACK" && screen.width > 0 && screen.height > 0)
+  }
+
   function realScreenCount() {
     var screens = Quickshell.screens || []
     var count = 0
 
     for (var i = 0; i < screens.length; i++) {
-      var screen = screens[i]
-      if (screen && screen.name && screen.width > 0 && screen.height > 0) count += 1
+      if (isRealScreen(screens[i])) count += 1
     }
 
     return count
