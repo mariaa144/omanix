@@ -17,9 +17,26 @@ if [[ ! -t 0 ]]; then
   exit 0
 fi
 
-screensaver_in_focus() {
-  hyprctl activewindow -j | jq -e '.class == "org.omanix.screensaver"' >/dev/null 2>&1
+# The focus poll must fail safe: a single transient hyprctl failure (empty or
+# malformed output) is NOT a focus loss -- it reads as unknown, and only
+# focus_unknown_limit consecutive unknowns give up. A definitive answer
+# (another window active) still exits immediately. This closes the self-close
+# path where one bad poll dismissed the screensaver every cycle.
+screensaver_focus_state() {
+  local out
+  if ! out=$(timeout 2 hyprctl activewindow -j 2>/dev/null) || [[ -z $out ]]; then
+    echo unknown
+    return
+  fi
+  if jq -e '.class == "org.omanix.screensaver"' >/dev/null 2>&1 <<<"$out"; then
+    echo in-focus
+  else
+    echo lost
+  fi
 }
+
+focus_unknown_limit=5
+focus_unknown_streak=0
 
 # A terminal only emits bytes on pointer *movement* when mouse-motion reporting
 # is on, so without this any mouse move goes unnoticed. ?1003h = report all
@@ -75,8 +92,22 @@ while true; do
   mouse_report_on # re-assert in case ttfx cleared it on startup
 
   while pgrep -t "${tty#/dev/}" -x ttfx >/dev/null; do
-    if read -r -n1 -t 1 || ! screensaver_in_focus; then
+    if read -r -n1 -t 1; then
       exit_screensaver
     fi
+    case "$(screensaver_focus_state)" in
+      lost)
+        exit_screensaver
+        ;;
+      unknown)
+        focus_unknown_streak=$((focus_unknown_streak + 1))
+        if (( focus_unknown_streak >= focus_unknown_limit )); then
+          exit_screensaver
+        fi
+        ;;
+      *)
+        focus_unknown_streak=0
+        ;;
+    esac
   done
 done
