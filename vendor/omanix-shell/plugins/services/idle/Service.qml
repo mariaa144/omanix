@@ -28,6 +28,13 @@ Item {
   readonly property int lockDelaySeconds: IdleModel.delayAfterFirstIdle(lockTimeoutSeconds, firstIdleTimeoutSeconds)
   readonly property bool idleEnabled: stayAwakeStateLoaded && !stayAwake
   readonly property string screensaverClass: "org.omanix.screensaver"
+  // Window-event grace: opening/closing the screensaver window itself makes
+  // the compositor report activity; inside this window activity is NOT
+  // treated as user input.
+  readonly property real screensaverEventGraceMs: 2500
+  // A screensaver close counts as user dismissal only when real input (an
+  // activity transition outside the window-event grace) landed this recently.
+  readonly property real dismissalGraceMs: 2000
 
   property bool stayAwake: false
   property bool stayAwakeStateLoaded: false
@@ -39,6 +46,8 @@ Item {
   property string lastEventAt: ""
   property var screensaverWindows: ({})
   property int screensaverWindowCount: 0
+  property real lastScreensaverWindowEventAt: 0
+  property real lastOutsideGraceActivityAt: 0
 
   function secondsFromConfig(value, fallback) {
     return IdleModel.secondsFromConfig(value, fallback)
@@ -68,6 +77,7 @@ Item {
 
   function launchScreensaver() {
     root.screensaverStartedThisCycle = true
+    root.lastScreensaverWindowEventAt = Date.now()
     screensaverLaunchGraceTimer.restart()
     runProcess(screensaverProcess, "screensaver", "[[ $(omanix-shell lock isLocked 2>/dev/null) == \"true\" ]] || omanix-launch-screensaver")
   }
@@ -138,20 +148,29 @@ Item {
   }
 
   function handleScreensaverWindowOpened(address) {
+    root.lastScreensaverWindowEventAt = Date.now()
     setScreensaverWindow(address, true)
     screensaverLaunchGraceTimer.stop()
   }
 
   function handleScreensaverWindowClosed(address) {
+    root.lastScreensaverWindowEventAt = Date.now()
     setScreensaverWindow(address, false)
 
     if (!root.idleEnabled || !root.idledThisCycle || !root.screensaverStartedThisCycle) return
     if (root.screensaverWindowCount > 0) return
 
-    // The user dismissed the screensaver before the lock deadline. Treat that
-    // as activity and cancel the pending lock; the lock timer is only allowed
-    // to fire while the screensaver remains up.
-    root.cancelIdleCycle("screensaver-dismissed")
+    if (Date.now() - root.lastOutsideGraceActivityAt < root.dismissalGraceMs) {
+      // Real input landed right before the close: the user dismissed the
+      // screensaver. Treat that as activity and cancel the pending lock.
+      root.cancelIdleCycle("screensaver-dismissed")
+    } else {
+      // No input precedes the close: the screensaver died by itself (crash,
+      // transient compositor hiccups). Keep the lock timer armed -- the
+      // session still locks at the deadline; only the screensaver blanking
+      // is lost. A screensaver close can no longer silently disable locking.
+      logEvent("screensaver-died", "lock cycle remains armed")
+    }
   }
 
   function eventParts(event, count) {
@@ -173,11 +192,15 @@ Item {
   function handleActiveSignal() {
     if (!root.idledThisCycle) return
 
-    // Starting the screensaver can make the compositor report activity. Keep
-    // the lock timer running once the screensaver exists (or during its short
-    // launch grace); Hyprland window events cancel the cycle if it exits before
-    // the normal lock deadline.
-    if (root.screensaverStartedThisCycle && (root.screensaverWindowCount > 0 || screensaverLaunchGraceTimer.running)) {
+    // Starting the screensaver (and its window open/close events) can make
+    // the compositor report activity. Inside the window-event grace that is
+    // NOT real input; only activity outside the grace counts as user input.
+    var now = Date.now()
+    var withinWindowEventGrace = now - root.lastScreensaverWindowEventAt < root.screensaverEventGraceMs
+    if (!withinWindowEventGrace) root.lastOutsideGraceActivityAt = now
+
+    if (root.screensaverStartedThisCycle &&
+        (root.screensaverWindowCount > 0 || screensaverLaunchGraceTimer.running || withinWindowEventGrace)) {
       logEvent("idle-monitor-active", "screensaver cycle remains armed")
       return
     }
@@ -292,7 +315,10 @@ Item {
     repeat: false
     onTriggered: {
       if (root.idleEnabled && root.idledThisCycle && root.screensaverStartedThisCycle && root.screensaverWindowCount === 0 && !idleMonitor.isIdle) {
-        root.cancelIdleCycle("screensaver-not-running")
+        // The screensaver never opened. Do NOT cancel the cycle: a launch
+        // failure must not disable locking -- the lock still fires at the
+        // deadline.
+        logEvent("screensaver-not-running", "lock cycle remains armed")
       }
     }
   }
