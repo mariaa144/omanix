@@ -493,6 +493,7 @@ let
         brightnessctl
         ddcutil
         util-linux
+        systemd
       ];
       selfPath = true;
     }

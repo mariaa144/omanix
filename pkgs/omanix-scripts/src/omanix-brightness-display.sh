@@ -48,6 +48,23 @@ backlight_brightness() {
   brightnessctl -d "$1" -m 2>/dev/null | awk -F, '{ gsub("%", "", $4); print $4; found=1 } END{ exit !found }'
 }
 
+# Set the internal backlight device $1 to $2 percent. Prefers logind's
+# Session.SetBrightness over the system bus (polkit allows it for the
+# foreground seat session; burrfish's sysfs node is root:root 0644 with
+# no group/ACL, so a plain brightnessctl write fails EPERM there — the
+# Display panel slider has been silently broken the same way) and falls
+# back to brightnessctl for hosts whose sysfs perms allow it.
+set_backlight_pct() {
+  local device="$1" pct="$2" line max raw
+  line="$(brightnessctl -d "$device" -m 2>/dev/null)" || return 1
+  max="$(awk -F, '{print $NF}' <<<"$line")"
+  [[ $max =~ ^[0-9]+$ ]] || return 1
+  raw=$((max * pct / 100))
+  busctl --system call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+    org.freedesktop.login1.Session SetBrightness ssu "backlight" "$device" "$raw" >/dev/null 2>&1 ||
+    brightnessctl -d "$device" set "${pct}%" >/dev/null 2>&1
+}
+
 # Focused monitor name when none was given.
 [[ -n $monitor ]] || monitor="$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused == true) | .name' 2>/dev/null || true)"
 
@@ -128,7 +145,7 @@ blank_one() {
     cur="$(backlight_brightness "$device")" || return 0
     cur=$((10#$cur))
     [[ -f "$blank_state_dir/$name" ]] || printf '%s\n' "$cur" >"$blank_state_dir/$name"
-    brightnessctl -d "$device" set 0% >/dev/null 2>&1 || true
+    set_backlight_pct "$device" 0 || true
   elif command -v ddcutil >/dev/null 2>&1; then
     monitor="$name"
     disp="$(ddc_display_number)" || true
@@ -155,7 +172,7 @@ restore_one() {
   ((cur > 100)) && cur=100
   if [[ $name =~ ^(eDP|LVDS|DSI)- ]]; then
     device="$(omanix-hw-display 2>/dev/null)" || return 0
-    brightnessctl -d "$device" set "${cur}%" >/dev/null 2>&1 && rm -f "$f"
+    set_backlight_pct "$device" "$cur" && rm -f "$f"
   elif command -v ddcutil >/dev/null 2>&1; then
     monitor="$name"
     disp="$(ddc_display_number)" || true
