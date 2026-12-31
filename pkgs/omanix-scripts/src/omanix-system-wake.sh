@@ -21,4 +21,9 @@ case "${1:-}" in
   *) echo "Unknown argument: $1" >&2; exit 1 ;;
 esac
 
-hyprctl dispatch dpms on 2>/dev/null || true
+# Omanix's Hyprland evaluates `hyprctl dispatch` arguments as Lua (hl.dsp.*),
+# so the classic string dispatcher is a Lua syntax error there. Use the Lua
+# form and fall back to the classic dispatcher for a non-Lua Hyprland (same
+# pattern as omanix-launch-screensaver). The classic form silently no-ops on
+# every wake otherwise.
+hyprctl dispatch "hl.dsp.dpms('on')" >/dev/null 2>&1 || hyprctl dispatch dpms on >/dev/null 2>&1 || true
