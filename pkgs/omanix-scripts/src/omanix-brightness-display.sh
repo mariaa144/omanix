@@ -10,6 +10,18 @@
 # it prints the current percent, or "unavailable" when there is no controllable
 # backlight — the panel greys the slider out on that. This is the panel path;
 # omanix-brightness is the separate media-key path.
+#
+# `off`/`on` are the lock-blank pair: the lock plugin blanks 5 s after
+# engaging and omanix-system-wake restores on activity. Since 2026-12-31
+# they dim-to-black instead of DPMS-off — the dpms disable/enable
+# ping-pong deadlocks Hyprland 0.55.4's commit machinery on burrfish's
+# i915 ADL-P panel ("Cannot commit when a page-flip is awaiting", the
+# wedge incident family — nixos-config docs/hyprland-suspend-wedge.md,
+# incident #8). `off` saves each enabled monitor's level to
+# $XDG_STATE_HOME/omanix/display-blank/<monitor> and sets it to zero
+# (backlight 0 / DDC 0: visually black, scanout untouched); `on` restores
+# the saved levels, then dispatches a dpms enable only when an active
+# display still reports unlit (the suspend un-blank path's state).
 
 no_osd=0
 monitor=""
@@ -97,14 +109,79 @@ fi
 
 step="$1"
 
-# ---- DPMS off/on ----
+# ---- lock-blank off/on: dim-to-black, no DPMS (2026-12-31) ----
+blank_state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omanix/display-blank"
+
+enabled_monitor_names() {
+  hyprctl monitors -j 2>/dev/null |
+    jq -r '.[] | select(.disabled == false) | .name' 2>/dev/null
+}
+
+# Dim one monitor to black, saving its level first. Never overwrites an
+# existing save (a double-`off` would otherwise capture 0 and brick the
+# panel at backlight zero after restore); a monitor whose level cannot
+# be read is left lit — a visible lock screen beats a wedged compositor.
+blank_one() {
+  local name="$1" device cur disp
+  if [[ $name =~ ^(eDP|LVDS|DSI)- ]]; then
+    device="$(omanix-hw-display 2>/dev/null)" || return 0
+    cur="$(backlight_brightness "$device")" || return 0
+    cur=$((10#$cur))
+    [[ -f "$blank_state_dir/$name" ]] || printf '%s\n' "$cur" >"$blank_state_dir/$name"
+    brightnessctl -d "$device" set 0% >/dev/null 2>&1 || true
+  elif command -v ddcutil >/dev/null 2>&1; then
+    monitor="$name"
+    disp="$(ddc_display_number)" || true
+    [[ -n $disp ]] || return 0
+    cur="$(ddc_get "$disp")" || return 0
+    cur=$((10#$cur))
+    [[ -f "$blank_state_dir/$name" ]] || printf '%s\n' "$cur" >"$blank_state_dir/$name"
+    ddc_set "$disp" 0 || true
+  fi
+}
+
+# Restore one monitor's saved level, dropping the state file only once the
+# level is re-applied (a failed attempt can be retried by a later `on`).
+restore_one() {
+  local name="$1" f cur device disp
+  f="$blank_state_dir/$name"
+  [[ -f $f ]] || return 0
+  cur="$(head -n1 "$f")"
+  [[ $cur =~ ^[0-9]+$ ]] || {
+    rm -f "$f"
+    return 0
+  }
+  cur=$((10#$cur))
+  ((cur > 100)) && cur=100
+  if [[ $name =~ ^(eDP|LVDS|DSI)- ]]; then
+    device="$(omanix-hw-display 2>/dev/null)" || return 0
+    brightnessctl -d "$device" set "${cur}%" >/dev/null 2>&1 && rm -f "$f"
+  elif command -v ddcutil >/dev/null 2>&1; then
+    monitor="$name"
+    disp="$(ddc_display_number)" || true
+    [[ -n $disp ]] || return 0
+    ddc_set "$disp" "$cur" && rm -f "$f"
+  else
+    rm -f "$f"
+  fi
+}
+
 if [[ $step == "off" ]]; then
-  hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })' >/dev/null 2>&1
+  mkdir -p "$blank_state_dir"
+  while IFS= read -r mon; do
+    [[ -n $mon ]] && blank_one "$mon"
+  done < <(enabled_monitor_names)
   exit 0
 elif [[ $step == "on" ]]; then
-  # Skip the dispatch when every active display is already lit: a redundant DPMS
-  # enable right after resume forces another modeset, blanking the panel for a
-  # beat (visible flash at the unlock screen).
+  if [[ -d $blank_state_dir ]]; then
+    for f in "$blank_state_dir"/*; do
+      [[ -e $f ]] || continue
+      restore_one "${f##*/}"
+    done
+  fi
+  # Belt-and-braces for a panel that went dark by another path (the suspend
+  # un-blank workaround's DPMS state): skipped when every active display
+  # already reports lit, so the normal dim/restore cycle adds no modeset.
   hyprctl monitors -j 2>/dev/null | jq -e '[.[] | select(.disabled == false)] | length > 0 and all(.dpmsStatus)' >/dev/null 2>&1 && exit 0
   hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null 2>&1
   exit 0

@@ -339,12 +339,15 @@ let
     }
     {
       # Wake handler for the omanix.idle service and omanix.lock plugin.
+      # selfPath: resolves the omanix-brightness-display sibling for the
+      # dim-to-black restore (2026-12-31 lock-blank fix, incident #8).
       name = "omanix-system-wake";
       deps = [
         bash
         coreutils
         hyprland
       ];
+      selfPath = true;
     }
     {
       name = "omanix-launch-or-focus";
