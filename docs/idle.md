@@ -11,8 +11,11 @@ Omarchy.
 | 2.5 min | Fullscreen screensaver (branded ASCII logo) | `omanix.idle.screensaver`     |
 | 15 min  | Screen locks (`omanix.lock` shell plugin)   | `omanix.idle.lock`            |
 
-Dismissing the screensaver (any input) before the lock deadline cancels the
-cycle, so an active dismissal never leaves the machine on its way to locked.
+Any real input while a cycle is armed cancels it: the lock deadline is always
+anchored to the user's last input, never to the moment the screensaver
+blanked, so an active session can never be locked mid-use. A screensaver that
+dies on its own (crash, launch failure) does NOT cancel the cycle — the
+session still locks at the deadline.
 
 There is deliberately **no idle-dim, no idle-DPMS-off, and no
 auto-suspend-on-idle**:

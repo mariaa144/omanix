@@ -28,12 +28,8 @@ Item {
   readonly property int lockDelaySeconds: IdleModel.delayAfterFirstIdle(lockTimeoutSeconds, firstIdleTimeoutSeconds)
   readonly property bool idleEnabled: stayAwakeStateLoaded && !stayAwake
   readonly property string screensaverClass: "org.omanix.screensaver"
-  // Window-event grace: opening/closing the screensaver window itself makes
-  // the compositor report activity; inside this window activity is NOT
-  // treated as user input.
-  readonly property real screensaverEventGraceMs: 2500
   // A screensaver close counts as user dismissal only when real input (an
-  // activity transition outside the window-event grace) landed this recently.
+  // activity transition) landed this recently.
   readonly property real dismissalGraceMs: 2000
 
   property bool stayAwake: false
@@ -46,7 +42,6 @@ Item {
   property string lastEventAt: ""
   property var screensaverWindows: ({})
   property int screensaverWindowCount: 0
-  property real lastScreensaverWindowEventAt: 0
   property real lastOutsideGraceActivityAt: 0
 
   function secondsFromConfig(value, fallback) {
@@ -77,7 +72,6 @@ Item {
 
   function launchScreensaver() {
     root.screensaverStartedThisCycle = true
-    root.lastScreensaverWindowEventAt = Date.now()
     screensaverLaunchGraceTimer.restart()
     runProcess(screensaverProcess, "screensaver", "[[ $(omanix-shell lock isLocked 2>/dev/null) == \"true\" ]] || omanix-launch-screensaver")
   }
@@ -148,13 +142,11 @@ Item {
   }
 
   function handleScreensaverWindowOpened(address) {
-    root.lastScreensaverWindowEventAt = Date.now()
     setScreensaverWindow(address, true)
     screensaverLaunchGraceTimer.stop()
   }
 
   function handleScreensaverWindowClosed(address) {
-    root.lastScreensaverWindowEventAt = Date.now()
     setScreensaverWindow(address, false)
 
     if (!root.idleEnabled || !root.idledThisCycle || !root.screensaverStartedThisCycle) return
@@ -192,19 +184,22 @@ Item {
   function handleActiveSignal() {
     if (!root.idledThisCycle) return
 
-    // Starting the screensaver (and its window open/close events) can make
-    // the compositor report activity. Inside the window-event grace that is
-    // NOT real input; only activity outside the grace counts as user input.
-    var now = Date.now()
-    var withinWindowEventGrace = now - root.lastScreensaverWindowEventAt < root.screensaverEventGraceMs
-    if (!withinWindowEventGrace) root.lastOutsideGraceActivityAt = now
-
-    if (root.screensaverStartedThisCycle &&
-        (root.screensaverWindowCount > 0 || screensaverLaunchGraceTimer.running || withinWindowEventGrace)) {
-      logEvent("idle-monitor-active", "screensaver cycle remains armed")
-      return
-    }
-
+    // The Wayland idle monitor does not reset for anything the idle
+    // machinery itself does on this stack -- screensaver window maps, focus
+    // dispatches and process spawns all leave it idle (verified on the
+    // unattended twin host: the monitor stayed idle for 20+ minutes
+    // straight through full screensaver launches). An idle->active
+    // transition during an armed cycle is therefore real user input, and it
+    // must cancel the whole cycle: the lock deadline stays anchored to the
+    // user's last input instead of the moment the screensaver blanked. The
+    // previous swallow ("screensaver cycle remains armed") kept the lock
+    // armed through active typing and locked the session mid-work
+    // (2026-12-30/31: three such locks in 90 minutes). The
+    // screensaver crash protection is unchanged: a screensaver that dies on
+    // its own closes WITHOUT any activity transition, so
+    // handleScreensaverWindowClosed still sees no recent real input and
+    // keeps the lock armed until the deadline.
+    root.lastOutsideGraceActivityAt = Date.now()
     cancelIdleCycle("activity")
   }
 
